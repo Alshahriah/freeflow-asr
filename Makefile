@@ -24,6 +24,7 @@ TEST_PRODUCTION_SOURCES = \
 	Sources/BluetoothMicHardware.swift \
 	Sources/BluetoothMicWarmup.swift \
 	Sources/ConfiguredTimeout.swift \
+	Sources/HinglishTransliteration.swift \
 	Sources/ContextInferenceFailure.swift \
 	Sources/LazyAccessibilityActivation.swift \
 	Sources/LLMAPITransport.swift \

@@ -8,6 +8,7 @@ enum DictationBackend: String, CaseIterable, Identifiable, Sendable {
     case cloud
     case localEnglish = "local-english"
     case localHindi = "local-hindi"
+    case localHinglish = "local-hinglish"
 
     static let storageKey = "dictation_backend"
 
@@ -27,6 +28,7 @@ enum DictationBackend: String, CaseIterable, Identifiable, Sendable {
         case .cloud: "API provider"
         case .localEnglish: "On-device English"
         case .localHindi: "On-device Hindi"
+        case .localHinglish: "On-device Hinglish"
         }
     }
 
@@ -34,7 +36,7 @@ enum DictationBackend: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .cloud: nil
         case .localEnglish: ("en", "en-ru-uk.tzf")
-        case .localHindi: ("hi", "hi-mr-ur.tzf")
+        case .localHindi, .localHinglish: ("hi", "hi-mr-ur.tzf")
         }
     }
 }
@@ -102,7 +104,7 @@ actor LocalTranscriptionService {
         tinyasr_file_finish(decoder)
         try appendDecodedWords(from: decoder, to: &transcript)
         try Task.checkCancellation()
-        return transcript
+        return backend == .localHinglish ? HinglishTransliteration.romanize(transcript) : transcript
         #else
         throw LocalTranscriptionError.unavailable
         #endif

@@ -461,12 +461,23 @@ struct DictationBackendPicker: View {
                 }
             }
             if backend.isLocal {
-                Text(DictationBackend.includesLocalEngine
-                     ? "Inserts the on-device transcript directly. Cleanup, translation, and Edit Mode require an API provider."
-                     : "This FreeFlow build does not include TinyASR.")
+                Text(localBackendDescription)
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+        }
+    }
+    private var localBackendDescription: String {
+        guard DictationBackend.includesLocalEngine else {
+            return "This FreeFlow build does not include TinyASR."
+        }
+        switch backend {
+        case .localHindi:
+            return "Hindi in Devanagari, with English words in Latin letters."
+        case .localHinglish:
+            return "Hindi and English in Latin letters. Example: Kal hamari meeting hai."
+        default:
+            return "Inserts the English transcript directly."
         }
     }
 }

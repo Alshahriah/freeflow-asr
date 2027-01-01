@@ -132,8 +132,9 @@ open "build/tinyasr-app/FreeFlow Dev.app"
 
 The build fetches the pinned TinyASR source files and packages the unpacked models in
 the development app. Keep the model archives out of Git. In setup or **Settings →
-General → Transcription**, select **On-device English** or **On-device Hindi**. Hindi
-mode supports Hindi speech with inline English. Local mode inserts the transcription
+General → Transcription**, select **On-device English**, **On-device Hindi**, or
+**On-device Hinglish**. Hindi writes Hindi words in Devanagari. Hinglish writes Hindi
+and English in Latin letters, as in “Kal hamari meeting hai.” Local mode inserts the transcription
 directly and saves the text in the local Run Log. It skips cloud transcription, context
 inference, and LLM processing. The temporary WAV is discarded after transcription.
 
