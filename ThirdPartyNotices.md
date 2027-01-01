@@ -23,3 +23,10 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+## TinyASR
+
+The optional on-device development build uses [TinyASR](https://github.com/dkaraush/tinyasr)
+and its English and Hindi model packs under the Apache License 2.0. The build includes the
+upstream license in its TinyASR resources. TinyASR's voice activity detection uses
+[Silero VAD](https://github.com/snakers4/silero-vad) under the MIT License.

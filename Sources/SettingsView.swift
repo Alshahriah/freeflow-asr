@@ -450,6 +450,27 @@ struct SettingsView: View {
     }
 }
 
+struct DictationBackendPicker: View {
+    @Binding var backend: DictationBackend
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Picker("Dictation backend", selection: $backend) {
+                ForEach(DictationBackend.allCases.filter { DictationBackend.includesLocalEngine || !$0.isLocal || $0 == backend }) { option in
+                    Text(option.title).tag(option)
+                }
+            }
+            if backend.isLocal {
+                Text(DictationBackend.includesLocalEngine
+                     ? "Inserts the on-device transcript directly. Cleanup, translation, and Edit Mode require an API provider."
+                     : "This FreeFlow build does not include TinyASR.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
 private struct SettingsSidebarRow: View {
     let title: String
     let icon: String
@@ -701,8 +722,15 @@ struct GeneralSettingsView: View {
                 SettingsCard("Updates", icon: "arrow.triangle.2.circlepath") {
                     updatesSection
                 }
-                SettingsCard("API Key", icon: "key.fill") {
-                    apiKeySection
+                if DictationBackend.includesLocalEngine || appState.dictationBackend.isLocal {
+                    SettingsCard("Transcription", icon: "waveform") {
+                        DictationBackendPicker(backend: $appState.dictationBackend)
+                    }
+                }
+                if !appState.dictationBackend.isLocal {
+                    SettingsCard("API Key", icon: "key.fill") {
+                        apiKeySection
+                    }
                 }
                 SettingsCard("Output Language", icon: "globe") {
                     outputLanguageSection

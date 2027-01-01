@@ -417,6 +417,15 @@ final class AppState: ObservableObject, @unchecked Sendable {
         }
     }
 
+    @Published var dictationBackend =
+        UserDefaults.standard.string(forKey: DictationBackend.storageKey)
+            .flatMap(DictationBackend.init(rawValue:)) ?? .cloud {
+        didSet {
+            UserDefaults.standard.set(dictationBackend.rawValue, forKey: DictationBackend.storageKey)
+        }
+    }
+    private var recordingBackend: DictationBackend = .cloud
+
     @Published var transcriptionLanguage: String {
         didSet {
             let normalized = Self.normalizeTranscriptionLanguage(transcriptionLanguage)
@@ -1208,13 +1217,27 @@ final class AppState: ObservableObject, @unchecked Sendable {
         return trimmed.isEmpty ? apiKey : trimmed
     }
 
-    func makeTranscriptionService() throws -> TranscriptionService {
+    private func makeTranscriptionService() throws -> TranscriptionService {
         try TranscriptionService(
             apiKey: resolvedTranscriptionAPIKey,
             baseURL: resolvedTranscriptionBaseURL,
             transcriptionModel: transcriptionModel,
             language: resolvedTranscriptionLanguage
         )
+    }
+
+    func transcribeRecording(
+        fileURL: URL,
+        backend: DictationBackend,
+        realtime: RealtimeTranscriptionService? = nil
+    ) async throws -> String {
+        if backend.isLocal {
+            return try await LocalTranscriptionService.shared.transcribe(fileURL: fileURL, backend: backend)
+        }
+        let service = try makeTranscriptionService()
+        return try await RealtimeTranscriptFallback.resolve(realtime: realtime) {
+            try await service.transcribe(fileURL: fileURL)
+        }
     }
 
     private var resolvedTranscriptionLanguage: String? {
@@ -1377,10 +1400,10 @@ final class AppState: ObservableObject, @unchecked Sendable {
         let capturedCustomVocabulary = customVocabulary
         let capturedCustomSystemPrompt = customSystemPrompt
 
+        let backend = dictationBackend
         Task {
             do {
-                let transcriptionService = try makeTranscriptionService()
-                let rawTranscript = try await transcriptionService.transcribe(fileURL: audioURL)
+                let rawTranscript = try await transcribeRecording(fileURL: audioURL, backend: backend)
                 let parsedTranscript = Self.parseTranscriptCommands(
                     from: rawTranscript,
                     pressEnterCommandEnabled: self.isPressEnterVoiceCommandEnabled
@@ -1402,7 +1425,8 @@ final class AppState: ObservableObject, @unchecked Sendable {
                     customSystemPrompt: capturedCustomSystemPrompt,
                     outputLanguage: self.outputLanguage,
                     dictationLanguage: Self.dictationLanguageName(for: self.transcriptionLanguage),
-                    preserveExactWording: self.preserveExactWording
+                    preserveExactWording: self.preserveExactWording,
+                    useOnDeviceDictation: backend.isLocal
                 )
                 finalTranscript = result.finalTranscript
                 processingStatus = Self.statusMessage(
@@ -2297,11 +2321,17 @@ final class AppState: ObservableObject, @unchecked Sendable {
         textInsertionTargetID = activeTextInsertionTarget?.identifier
         let manualCommandRequested = manualCommandRequested
             ?? hotkeyManager.currentPressedModifiers.contains(commandModeManualModifier.shortcutModifier)
-        guard let resolvedIntent = resolveSessionIntent(
-            triggerMode: triggerMode,
-            selectionSnapshot: selectionSnapshot,
-            manualCommandRequested: manualCommandRequested
-        ) else { return false }
+        let resolvedIntent: SessionIntent
+        if dictationBackend.isLocal {
+            resolvedIntent = .dictation
+        } else {
+            guard let intent = resolveSessionIntent(
+                triggerMode: triggerMode,
+                selectionSnapshot: selectionSnapshot,
+                manualCommandRequested: manualCommandRequested
+            ) else { return false }
+            resolvedIntent = intent
+        }
 
         if resolvedIntent.isCommandMode && contextCaptureEnabled {
             guard ensureScreenCaptureAccess() else { return false }
@@ -2481,6 +2511,11 @@ final class AppState: ObservableObject, @unchecked Sendable {
         cleanupOrigin: ShortcutCleanupSessionOrigin
     ) {
         os_log(.info, log: recordingLog, "beginRecording() entered")
+        let backend = dictationBackend
+        recordingBackend = backend
+        if backend.isLocal {
+            currentSessionIntent = .dictation
+        }
         shortcutCleanupSession.start(
             origin: cleanupOrigin,
             globalPreserveExactWording: preserveExactWording,
@@ -2554,7 +2589,9 @@ final class AppState: ObservableObject, @unchecked Sendable {
             }
         }
 
-        startRealtimeStreamingIfEnabled()
+        if !backend.isLocal {
+            startRealtimeStreamingIfEnabled()
+        }
 
         // Start engine on background thread so UI isn't blocked
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -2566,7 +2603,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 DispatchQueue.main.async { [self] in
                     guard self.audioRecorder.isCurrentRecordingAttempt(timingGeneration),
                           self.isRecording, self.activeRecordingTriggerMode != nil else { return }
-                    if self.contextCaptureEnabled {
+                    if !backend.isLocal && self.contextCaptureEnabled {
                         self.startContextCapture()
                     }
                     self.audioLevelCancellable = self.audioRecorder.$audioLevel
@@ -2750,6 +2787,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
         case skippedEmptyRawTranscript
         case voiceMacro(command: String)
         case cleanup(CleanupOutcome)
+        case onDeviceDictation
         case preservedExactWording
         case preservedExactWordingTranslated
         case preservedExactWordingTranslationFailedFallback
@@ -2764,6 +2802,8 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 return "Voice macro used: \(command)"
             case .cleanup(let outcome):
                 return outcome.statusMessage(isRetry: isRetry)
+            case .onDeviceDictation:
+                return "Transcribed on device"
             case .preservedExactWording:
                 return "Preserved exact wording, skipped post-processing"
             case .preservedExactWordingTranslated:
@@ -2788,12 +2828,17 @@ final class AppState: ObservableObject, @unchecked Sendable {
         outputLanguage: String = "",
         dictationLanguage: String = "",
         preserveExactWording: Bool,
-        contextGeneration: UUID? = nil
+        contextGeneration: UUID? = nil,
+        useOnDeviceDictation: Bool = false
     ) async -> (finalTranscript: String, outcome: TranscriptProcessingOutcome, prompt: String) {
         let trimmedRawTranscript = rawTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
 
         guard !trimmedRawTranscript.isEmpty else {
             return ("", .skippedEmptyRawTranscript, "")
+        }
+
+        if useOnDeviceDictation {
+            return (trimmedRawTranscript, .onDeviceDictation, "")
         }
 
         let contextSummaryProvider: (@Sendable () async -> String)?
@@ -2875,21 +2920,8 @@ final class AppState: ObservableObject, @unchecked Sendable {
         }
     }
 
-    /// Await the realtime WebSocket's final transcript. If it errors out (or
-    /// was never started) fall back to the file-based POST so the user still
-    /// gets a transcript. Runs the realtime commit and file upload in that
-    /// strict order to avoid paying for both when realtime succeeds.
-    private static func resolveRawTranscript(
-        realtimeService: RealtimeTranscriptionService?,
-        fileService: TranscriptionService,
-        fileURL: URL
-    ) async throws -> String {
-        try await RealtimeTranscriptFallback.resolve(realtime: realtimeService) {
-            try await fileService.transcribe(fileURL: fileURL)
-        }
-    }
-
     private func stopAndTranscribe() {
+        let backend = recordingBackend
         cancelPendingShortcutStart()
         cancelRecordingInitializationTimer()
         shortcutSessionController.reset()
@@ -2946,7 +2978,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 return
             }
 
-            let savedAudioFile = Self.saveAudioFile(from: fileURL)
+            let savedAudioFile = backend.isLocal ? nil : Self.saveAudioFile(from: fileURL)
             let transcriptionFileURL = savedAudioFile?.fileURL ?? fileURL
             self.transcribingAudioFileName = savedAudioFile?.fileName
             self.statusText = "Transcribing..."
@@ -2980,13 +3012,11 @@ final class AppState: ObservableObject, @unchecked Sendable {
                     activeRealtime?.cancel()
                 }
                 do {
-                    let transcriptionService = try self.makeTranscriptionService()
-                    async let transcript = Self.resolveRawTranscript(
-                        realtimeService: activeRealtime,
-                        fileService: transcriptionService,
-                        fileURL: transcriptionFileURL
+                    let rawTranscript = try await self.transcribeRecording(
+                        fileURL: transcriptionFileURL,
+                        backend: backend,
+                        realtime: activeRealtime
                     )
-                    let rawTranscript = try await transcript
                     let parsedTranscript = Self.parseTranscriptCommands(
                         from: rawTranscript,
                         pressEnterCommandEnabled: self.isPressEnterVoiceCommandEnabled
@@ -3002,7 +3032,9 @@ final class AppState: ObservableObject, @unchecked Sendable {
                             self?.lastTranscript = bootstrapTranscript
                         }
                     }
-                    let appContext = await self.contextForTranscription(sessionContext, task: inFlightContextTask)
+                    let appContext = backend.isLocal
+                        ? Self.disabledContext()
+                        : await self.contextForTranscription(sessionContext, task: inFlightContextTask)
                     try Task.checkCancellation()
                     await MainActor.run { [weak self] in
                         self?.debugStatusMessage = "Running post-processing"
@@ -3017,12 +3049,13 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         outputLanguage: self.outputLanguage,
                         dictationLanguage: Self.dictationLanguageName(for: self.transcriptionLanguage),
                         preserveExactWording: preserveExactWordingForSession,
-                        contextGeneration: contextGeneration
+                        contextGeneration: contextGeneration,
+                        useOnDeviceDictation: backend.isLocal
                     )
                     try Task.checkCancellation()
 
                     await MainActor.run {
-                        guard self.isTranscribing else { return }
+                        guard self.isTranscribing, !Task.isCancelled else { return }
                         let publication = self.contextForPublication(
                             appContext, prompt: result.prompt, generation: contextGeneration
                         )
@@ -3118,14 +3151,18 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         self.scheduleReadyStatusReset(after: 3, matching: [completionStatusText, "Nothing to transcribe", enterOnlyStatusText])
                     }
                 } catch is CancellationError {
-                    await MainActor.run {
-                        self.transcriptionTask = nil
-                        self.endCriticalDictationActivity()
+                    if !Task.isCancelled {
+                        await MainActor.run {
+                            self.transcriptionTask = nil
+                            self.endCriticalDictationActivity()
+                        }
                     }
                 } catch {
-                    let resolvedContext = await self.contextForTranscription(sessionContext, task: inFlightContextTask)
+                    let resolvedContext = backend.isLocal
+                        ? Self.disabledContext()
+                        : await self.contextForTranscription(sessionContext, task: inFlightContextTask)
                     await MainActor.run {
-                        guard self.isTranscribing else { return }
+                        guard self.isTranscribing, !Task.isCancelled else { return }
                         let resolvedContext = self.contextForPublication(
                             resolvedContext, prompt: "", generation: contextGeneration
                         ).context

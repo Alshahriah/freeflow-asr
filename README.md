@@ -116,6 +116,32 @@ defaults delete com.zachlatta.freeflow context_request_timeout_seconds
 
 </details>
 
+## On-device English and Hindi development build
+
+The TinyASR development build requires Rust (Cargo), Python 3, and the usual macOS
+build tools. Place these three archives from the [official model directory](https://huggingface.co/TelegramMessenger/TinyASR/tree/main/models) in `tinyasr/models/`.
+
+- `en-ru-uk.tzf.gz`
+- `hi-mr-ur.tzf.gz`
+- `silero_vad.onnx.gz`
+
+```bash
+make tinyasr-app CODESIGN_IDENTITY=-
+open "build/tinyasr-app/FreeFlow Dev.app"
+```
+
+The build fetches the pinned TinyASR source files and packages the unpacked models in
+the development app. Keep the model archives out of Git. In setup or **Settings →
+General → Transcription**, select **On-device English** or **On-device Hindi**. Hindi
+mode supports Hindi speech with inline English. Local mode inserts the transcription
+directly and saves the text in the local Run Log. It skips cloud transcription, context
+inference, and LLM processing. The temporary WAV is discarded after transcription.
+
+Before merging, test setup without an API key, then record and insert a short English,
+Hindi, and mixed Hindi/English phrase into a text editor with the network disconnected.
+Check that cancelling discards the recording and that switching back to **API provider**
+restores the configured cloud workflow.
+
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for how to set up the project, build, test, and submit changes.

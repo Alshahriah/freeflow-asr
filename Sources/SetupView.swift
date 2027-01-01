@@ -95,6 +95,7 @@ struct SetupView: View {
     }
     @State private var testPhase: TestPhase = .idle
     @State private var testAudioRecorder: AudioRecorder? = nil
+    @State private var testRecordingBackend: DictationBackend = .cloud
     @State private var testAudioLevel: Float = 0.0
     @State private var testTranscript: String = ""
     @State private var testError: String? = nil
@@ -109,7 +110,12 @@ struct SetupView: View {
     @StateObject private var testHotkeyHarness = SetupTestHotkeyHarness()
     @AppStorage("use_compact_overlay") private var useCompactOverlay = true
 
-    private let totalSteps: [SetupStep] = SetupStep.allCases
+    private var totalSteps: [SetupStep] {
+        if appState.dictationBackend.isLocal {
+            return SetupStep.allCases.filter { ![.screenRecording, .commandMode, .vocabulary].contains($0) }
+        }
+        return SetupStep.allCases
+    }
     private var isCapturingShortcut: Bool {
         isCapturingHoldShortcut || isCapturingToggleShortcut || isCapturingCopyAgainShortcut
     }
@@ -152,10 +158,15 @@ struct SetupView: View {
                         if currentStep != .ready {
                             if currentStep == .apiKey {
                                 Button(isValidatingKey ? "Validating..." : "Continue") {
-                                    validateAndContinue()
+                                    if appState.dictationBackend.isLocal {
+                                        withAnimation { currentStep = nextStep(currentStep) }
+                                    } else {
+                                        validateAndContinue()
+                                    }
                                 }
                                 .keyboardShortcut(.defaultAction)
-                                .disabled(apiDraft.apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isValidatingKey)
+                                .disabled(isValidatingKey || (!appState.dictationBackend.isLocal
+                                    && apiDraft.apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
                             } else if currentStep == .vocabulary {
                                 Button("Continue") {
                                     saveCustomVocabularyAndContinue()
@@ -422,78 +433,17 @@ struct SetupView: View {
                     .font(.system(size: 60))
                     .foregroundStyle(.blue)
 
-                Text("API Key")
+                Text(DictationBackend.includesLocalEngine ? "Transcription" : "API Key")
                     .font(.title)
                     .fontWeight(.bold)
 
-                Text("Enter an API key for your OpenAI-compatible provider. If you are not using Groq, expand the advanced provider settings and enter that provider's base URL and model IDs before continuing.")
-                    .multilineTextAlignment(.center)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                if DictationBackend.includesLocalEngine || appState.dictationBackend.isLocal {
+                    DictationBackendPicker(backend: $appState.dictationBackend)
+                        .disabled(isValidatingKey)
+                }
 
-                VStack(alignment: .leading, spacing: 10) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Using Groq?")
-                            .font(.subheadline.weight(.semibold))
-                        VStack(alignment: .leading, spacing: 2) {
-                            instructionRow(number: "1", text: "Go to [console.groq.com/keys](https://console.groq.com/keys)")
-                            instructionRow(number: "2", text: "Create a free account (if you don't have one)")
-                            instructionRow(number: "3", text: "Click **Create API Key** and copy it")
-                        }
-                    }
-                    .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(
-                        RoundedRectangle(cornerRadius: 8)
-                            .fill(Color.blue.opacity(0.06))
-                    )
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("API Key")
-                            .font(.headline)
-                        SecureField("Paste your API key", text: $apiDraft.apiKey)
-                            .textFieldStyle(.roundedBorder)
-                            .font(.system(.body, design: .monospaced))
-                            .disabled(isValidatingKey)
-
-                        if let error = keyValidationError {
-                            Label(error, systemImage: "xmark.circle.fill")
-                                .foregroundStyle(.red)
-                                .font(.caption)
-                        }
-                    }
-
-                    Button {
-                        showingProviderSettingsSheet = true
-                    } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: "slider.horizontal.3")
-                                .foregroundStyle(.secondary)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Advanced Provider Settings")
-                                    .foregroundStyle(.primary)
-                                Text("Base URL and model IDs")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Image(systemName: "arrow.up.right.square")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 10)
-                        .background(
-                            RoundedRectangle(cornerRadius: 10)
-                                .fill(Color(nsColor: .controlBackgroundColor).opacity(0.55))
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10)
-                                .stroke(Color.primary.opacity(0.06), lineWidth: 1)
-                        )
-                    }
-                    .buttonStyle(.plain)
-                    .padding(.top, 8)
+                if !appState.dictationBackend.isLocal {
+                    apiKeyFields
                 }
             }
             .frame(maxWidth: 440)
@@ -501,6 +451,80 @@ struct SetupView: View {
             Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var apiKeyFields: some View {
+        VStack(spacing: 20) {
+            Text("Enter an API key for your OpenAI-compatible provider. If you are not using Groq, expand the advanced provider settings and enter that provider's base URL and model IDs before continuing.")
+                .multilineTextAlignment(.center)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Using Groq?")
+                        .font(.subheadline.weight(.semibold))
+                    VStack(alignment: .leading, spacing: 2) {
+                        instructionRow(number: "1", text: "Go to [console.groq.com/keys](https://console.groq.com/keys)")
+                        instructionRow(number: "2", text: "Create a free account (if you don't have one)")
+                        instructionRow(number: "3", text: "Click **Create API Key** and copy it")
+                    }
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(Color.blue.opacity(0.06))
+                )
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("API Key")
+                        .font(.headline)
+                    SecureField("Paste your API key", text: $apiDraft.apiKey)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(.body, design: .monospaced))
+                        .disabled(isValidatingKey)
+
+                    if let error = keyValidationError {
+                        Label(error, systemImage: "xmark.circle.fill")
+                            .foregroundStyle(.red)
+                            .font(.caption)
+                    }
+                }
+
+                Button {
+                    showingProviderSettingsSheet = true
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "slider.horizontal.3")
+                            .foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Advanced Provider Settings")
+                                .foregroundStyle(.primary)
+                            Text("Base URL and model IDs")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Image(systemName: "arrow.up.right.square")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10)
+                            .fill(Color(nsColor: .controlBackgroundColor).opacity(0.55))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10)
+                            .stroke(Color.primary.opacity(0.06), lineWidth: 1)
+                    )
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 8)
+            }
+        }
     }
 
     var micPermissionStep: some View {
@@ -1204,13 +1228,11 @@ struct SetupView: View {
     }
 
     private func previousStep(_ step: SetupStep) -> SetupStep {
-        let previous = SetupStep(rawValue: step.rawValue - 1)
-        return previous ?? .welcome
+        totalSteps.last { $0.rawValue < step.rawValue } ?? .welcome
     }
 
     private func nextStep(_ step: SetupStep) -> SetupStep {
-        let next = SetupStep(rawValue: step.rawValue + 1)
-        return next ?? .ready
+        totalSteps.first { $0.rawValue > step.rawValue } ?? .ready
     }
 
     func checkMicPermission() {
@@ -1282,6 +1304,7 @@ struct SetupView: View {
                         }
                     }
                     try recorder.startRecording(deviceUID: appState.selectedMicrophoneID)
+                    testRecordingBackend = appState.dictationBackend
                     testAudioRecorder = recorder
                     testError = nil
                     testAudioLevelCancellable = recorder.$audioLevel
@@ -1310,6 +1333,7 @@ struct SetupView: View {
                 withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) {
                     testPhase = .transcribing
                 }
+                let backend = testRecordingBackend
                 recorder.stopRecording { url in
                     guard let url else {
                         Task { @MainActor in
@@ -1328,8 +1352,7 @@ struct SetupView: View {
 
                     Task {
                         do {
-                            let service = try appState.makeTranscriptionService()
-                            let transcript = try await service.transcribe(fileURL: url)
+                            let transcript = try await appState.transcribeRecording(fileURL: url, backend: backend)
                             await MainActor.run {
                                 testHotkeyHarness.isTranscribing = false
                                 testAudioRecorder = nil
